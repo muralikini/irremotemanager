@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IR Remote Manager</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <style>
+    canvas { image-rendering: crisp-edges; }
+    .modal { animation: fadeIn 0.2s; }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    .signal-scroll {
+      overflow-x: auto;
+      scrollbar-width: thin;
+      scrollbar-color: #64748b #334155;
+      max-width: 100%;
+    }
+    .signal-scroll::-webkit-scrollbar {
+      height: 10px;
+    }
+    .signal-scroll::-webkit-scrollbar-thumb {
+      background-color: #64748b;
+      border-radius: 20px;
+    }
+  </style>
+</head>
+<body class="bg-zinc-950 text-white">
+  <div class="max-w-7xl mx-auto p-6">
+    <h1 class="text-4xl font-bold mb-2 text-center">IR Remote Manager</h1>
+    <p class="text-center text-zinc-400 mb-8">Fast & Organized IR Remote Explorer</p>
+
+    <div class="mb-6">
+      <input type="file" id="folder-input" webkitdirectory directory multiple 
+             class="block w-full text-sm text-zinc-400 file:mr-4 file:py-3 file:px-6 file:rounded-2xl file:border-0 file:text-sm file:font-semibold file:bg-violet-600 file:text-white hover:file:bg-violet-700 cursor-pointer">
+      <div id="folder-status" class="mt-3 text-sm font-medium"></div>
+    </div>
+
+    <div class="grid grid-cols-12 gap-6">
+      <div class="col-span-12 lg:col-span-3 bg-zinc-900 rounded-3xl p-4">
+        <h2 class="font-semibold text-lg mb-4 flex items-center gap-2">
+          <i class="fas fa-list"></i> Remotes (<span id="count">0</span>)
+        </h2>
+        <div id="remote-list" class="space-y-1.5 max-h-[75vh] overflow-y-auto pr-2 text-sm"></div>
+      </div>
+
+      <div class="col-span-12 lg:col-span-9">
+        <div id="no-selection" class="bg-zinc-900 rounded-3xl p-20 text-center text-zinc-400">
+          <i class="fas fa-tv text-7xl mb-6 opacity-30"></i>
+          <p class="text-xl">Select a remote from the left</p>
+        </div>
+
+        <div id="main-content" class="hidden">
+          <div class="flex justify-between items-center mb-6">
+            <div>
+              <h2 id="remote-title" class="text-3xl font-bold"></h2>
+              <p id="remote-subtitle" class="text-zinc-400"></p>
+            </div>
+          </div>
+
+          <div class="flex border-b border-zinc-700 mb-6">
+            <button onclick="switchTab(0)" id="tab-0" class="tab-button px-8 py-3 font-medium border-b-2 border-violet-500 text-white">Key Layout</button>
+            <button onclick="switchTab(1)" id="tab-1" class="tab-button px-8 py-3 font-medium text-zinc-400 hover:text-white">Images & Manuals</button>
+          </div>
+
+          <div id="key-layout-tab" class="grid grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4"></div>
+          <div id="media-tab" class="hidden space-y-8"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Signal Modal -->
+  <div id="signal-modal" class="hidden fixed inset-0 bg-black/80 flex items-center justify-center z-50">
+    <div class="bg-zinc-900 rounded-3xl p-6 w-[95%] max-w-[98vw] modal">
+      <div class="flex justify-between items-center mb-4">
+        <h3 id="modal-signal-title" class="font-semibold text-xl"></h3>
+        <button onclick="closeSignalModal()" class="text-zinc-400 hover:text-white text-3xl leading-none">✕</button>
+      </div>
+
+      <div class="flex gap-3 mb-4">
+        <button onclick="toggleView(0)" id="view-wave" class="px-6 py-2 rounded-xl font-medium active-view">Waveform</button>
+        <button onclick="toggleView(1)" id="view-text" class="px-6 py-2 rounded-xl font-medium">Mark / Space Data</button>
+      </div>
+
+      <!-- Waveform View -->
+      <div id="wave-view">
+        <div class="flex justify-end gap-2 mb-3">
+          <button onclick="zoomOut()" class="px-5 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-xl"><i class="fas fa-minus"></i></button>
+          <button onclick="resetZoom()" class="px-5 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-xl">Fit</button>
+          <button onclick="zoomIn()" class="px-5 py-2 bg-zinc-800 hover:bg-zinc-700 rounded-xl"><i class="fas fa-plus"></i></button>
+        </div>
+        
+        <div class="signal-scroll border border-zinc-700 rounded-2xl bg-black p-4">
+          <canvas id="modal-canvas" width="4200" height="460" class="rounded-xl"></canvas>
+        </div>
+      </div>
+
+      <!-- Text View -->
+      <div id="text-view" class="hidden">
+        <div class="bg-black border border-zinc-700 rounded-2xl p-6 max-h-[520px] overflow-auto font-mono text-sm">
+          <pre id="mark-space-text" class="text-emerald-300 whitespace-pre-wrap"></pre>
+        </div>
+      </div>
+
+      <p id="modal-pulse-info" class="text-xs text-zinc-500 mt-3 text-center"></p>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script>
+    let loadedRemotes = [];
+    let currentZip = null;
+    let currentConfig = null;
+    let zoomLevel = 1.0;
+    let currentPulses = [];
+    let currentView = 0;
+
+    document.getElementById('folder-input').addEventListener('change', async (e) => {
+      const files = Array.from(e.target.files);
+      const statusEl = document.getElementById('folder-status');
+      statusEl.textContent = `Found ${files.length} files...`;
+
+      loadedRemotes = [];
+      const zipFiles = files.filter(f => f.name.toLowerCase().endsWith('.zip'));
+
+      zipFiles.forEach(file => {
+        loadedRemotes.push({ file, name: file.name, config: null, zip: null });
+      });
+
+      document.getElementById('count').textContent = loadedRemotes.length;
+      renderRemoteList();
+
+      statusEl.className = "mt-3 text-sm font-medium text-emerald-400";
+      statusEl.textContent = `✅ Found ${loadedRemotes.length} ZIP files.`;
+    });
+
+    function renderRemoteList() {
+      const container = document.getElementById('remote-list');
+      container.innerHTML = '';
+
+      loadedRemotes.forEach((remote, index) => {
+        const div = document.createElement('div');
+        div.className = `remote-item p-3 rounded-2xl cursor-pointer hover:bg-zinc-800`;
+        div.innerHTML = `
+          <div class="font-medium">${remote.name.replace('.zip', '')}</div>
+          <div class="text-xs text-zinc-500 truncate">${remote.name}</div>
+        `;
+        div.onclick = () => loadAndSelectRemote(index);
+        container.appendChild(div);
+      });
+    }
+
+    async function loadAndSelectRemote(index) {
+      const remote = loadedRemotes[index];
+      const statusEl = document.getElementById('folder-status');
+      statusEl.textContent = `Loading ${remote.name}...`;
+
+      try {
+        if (!remote.zip) remote.zip = await JSZip.loadAsync(remote.file);
+        const configFile = remote.zip.file('finalconfig.json') || remote.zip.file('finalconfig');
+        if (configFile) {
+          const text = await configFile.async('text');
+          remote.config = JSON.parse(text);
+        }
+
+        currentZip = remote.zip;
+        currentConfig = remote.config;
+
+        document.getElementById('no-selection').classList.add('hidden');
+        document.getElementById('main-content').classList.remove('hidden');
+
+        document.getElementById('remote-title').textContent = 
+          `${currentConfig?.Settings?.Brand || 'Unknown'} ${currentConfig?.Settings?.Devicemodel || ''}`;
+        document.getElementById('remote-subtitle').textContent = remote.name;
+
+        renderButtonGrid();
+        await renderMediaTab();
+        switchTab(0);
+
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function renderButtonGrid() {
+      const grid = document.getElementById('key-layout-tab');
+      grid.innerHTML = '';
+      Object.keys(currentConfig?.Mapconfig || {}).forEach(key => {
+        const sigName = currentConfig.Mapconfig[key];
+        const btn = document.createElement('button');
+        btn.className = `key-btn bg-gradient-to-br from-zinc-800 to-zinc-900 hover:from-violet-600 hover:to-violet-700 
+                         border border-zinc-700 hover:border-violet-400 p-5 rounded-3xl text-left 
+                         transition-all active:scale-95 shadow-lg`;
+        btn.innerHTML = `
+          <div class="text-lg font-semibold text-white">${key}</div>
+          <div class="text-xs text-zinc-400 mt-1">Click to analyze signal</div>
+        `;
+        btn.onclick = () => showSignalInModal(sigName, key);
+        grid.appendChild(btn);
+      });
+    }
+
+    async function renderMediaTab() {
+      const container = document.getElementById('media-tab');
+      container.innerHTML = '';
+
+      const paths = currentConfig?.Paths || {};
+
+      if (paths.Imagefile) {
+        const imgFile = currentZip.file(paths.Imagefile);
+        if (imgFile) {
+          const blob = await imgFile.async('blob');
+          const url = URL.createObjectURL(blob);
+          const div = document.createElement('div');
+          div.innerHTML = `
+            <h4 class="font-medium mb-3">Remote Image</h4>
+            <img src="${url}" class="max-w-full rounded-2xl shadow-xl border border-zinc-700">
+          `;
+          container.appendChild(div);
+        }
+      }
+
+      if (paths.Usermanual) {
+        const pdfFile = currentZip.file(paths.Usermanual);
+        if (pdfFile) {
+          const blob = await pdfFile.async('blob');
+          const url = URL.createObjectURL(blob);
+          const div = document.createElement('div');
+          div.innerHTML = `
+            <h4 class="font-medium mb-3">User Manual</h4>
+            <div class="bg-zinc-900 p-8 rounded-3xl border border-zinc-700 text-center">
+              <a href="${url}" download="${paths.Usermanual}" 
+                 class="inline-flex items-center gap-3 bg-red-600 hover:bg-red-700 px-10 py-4 rounded-2xl text-lg font-medium">
+                <i class="fas fa-download"></i> Download User Manual
+              </a>
+            </div>
+          `;
+          container.appendChild(div);
+        }
+      }
+    }
+
+    async function showSignalInModal(sigFileName, buttonName) {
+      const modal = document.getElementById('signal-modal');
+      document.getElementById('modal-signal-title').textContent = buttonName;
+
+      const sigFile = currentZip.file(sigFileName);
+      if (!sigFile) return;
+
+      const buffer = await sigFile.async('arraybuffer');
+      const bytes = new Uint8Array(buffer);
+      currentPulses = [];
+      for (let i = 0; i < bytes.length - 3; i += 2) {
+        const val = (bytes[i] << 8) | bytes[i + 1];
+        if (val > 200 && val < 100000) currentPulses.push(val);
+      }
+
+      document.getElementById('modal-pulse-info').textContent = `${currentPulses.length} pulses`;
+      zoomLevel = 1.0;
+      currentView = 0;
+      updateView();
+      modal.classList.remove('hidden');
+    }
+
+    function updateView() {
+      document.getElementById('wave-view').classList.toggle('hidden', currentView !== 0);
+      document.getElementById('text-view').classList.toggle('hidden', currentView !== 1);
+
+      document.getElementById('view-wave').classList.toggle('bg-violet-600', currentView === 0);
+      document.getElementById('view-text').classList.toggle('bg-violet-600', currentView === 1);
+
+      if (currentView === 0) drawModalSignal();
+      else generateMarkSpaceText();
+    }
+
+    function toggleView(mode) {
+      currentView = mode;
+      updateView();
+    }
+
+    function drawModalSignal() {
+      const canvas = document.getElementById('modal-canvas');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (currentPulses.length === 0) return;
+
+      const totalDuration = currentPulses.reduce((a, b) => a + b, 0);
+      const scale = (canvas.width - 120) / totalDuration;
+
+      let x = 60;
+      let isHigh = true;
+
+      currentPulses.forEach(duration => {
+        const width = Math.max(3, Math.floor(duration * scale * zoomLevel));
+        ctx.strokeStyle = isHigh ? '#22ff88' : '#666666';
+        ctx.lineWidth = 6;
+        ctx.lineJoin = "round";
+
+        ctx.beginPath();
+        ctx.moveTo(x, isHigh ? 140 : 320);
+        ctx.lineTo(x + width, isHigh ? 140 : 320);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(x + width, isHigh ? 140 : 320);
+        ctx.lineTo(x + width, isHigh ? 320 : 140);
+        ctx.stroke();
+
+        x += width + 4;
+        isHigh = !isHigh;
+      });
+    }
+
+    function generateMarkSpaceText() {
+      const pre = document.getElementById('mark-space-text');
+      let text = "MARK / SPACE VALUES (µs):\n\n";
+      
+      currentPulses.forEach((duration, i) => {
+        const type = i % 2 === 0 ? "MARK " : "SPACE";
+        text += `${type} ${duration.toString().padStart(6)} µs\n`;
+      });
+
+      text += `\nTotal Pulses : ${currentPulses.length}`;
+      text += `\nTotal Duration: ${(currentPulses.reduce((a,b)=>a+b,0)/1000).toFixed(2)} ms`;
+
+      pre.textContent = text;
+    }
+
+    function closeSignalModal() {
+      document.getElementById('signal-modal').classList.add('hidden');
+    }
+
+    function zoomIn() { zoomLevel *= 1.5; drawModalSignal(); }
+    function zoomOut() { zoomLevel = Math.max(0.2, zoomLevel / 1.5); drawModalSignal(); }
+    function resetZoom() { zoomLevel = 1.0; drawModalSignal(); }
+
+    function switchTab(n) {
+      document.getElementById('key-layout-tab').classList.toggle('hidden', n !== 0);
+      document.getElementById('media-tab').classList.toggle('hidden', n !== 1);
+      document.querySelectorAll('.tab-button').forEach((b, i) => {
+        b.style.borderBottom = i === n ? '2px solid rgb(139 92 246)' : 'none';
+        b.style.color = i === n ? 'white' : '';
+      });
+    }
+  </script>
+</body>
+</html>
